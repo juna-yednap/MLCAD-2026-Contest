@@ -1,0 +1,33 @@
+{
+  "design": "ariane",
+  "focus": [
+    "timing",
+    "fanout",
+    "density"
+  ],
+  "enable_density_locks": true,
+  "enable_fanout_focus": true,
+  "enable_power_locks": false,
+  "density_threshold": 89.79,
+  "fanout_high_threshold": 10,
+  "internal_power_threshold": 0.00165,
+  "switching_power_threshold": 1.06,
+  "slew_margin": -0.1,
+  "cap_margin": -0.1,
+  "max_utilization": 98,
+  "limit_sizing_area": 1.02,
+  "limit_sizing_leakage": 1.02,
+  "setup_loop_max": 8,
+  "strength_loop_max": 3,
+  "tns_target_setup": 100,
+  "tns_target_strength": 50,
+  "notes": "CRITICAL: Aggressive reset tree restructuring for rst_ni (fanout 143 driving 20K BTB/FIFO flops). Increase repair iterations to 8 setup + 3 strength loops with 100% TNS target. Allow max utilization 98.5% for substantial buffer insertion (>5% cell growth) on net23292 and reset distribution network. Enable fanout focus at threshold 10 to force decomposition of high-fanout nets. Set negative slew/cap margins (-100ps) to prioritize worst slew violation repair (-208ps on fetch_fifo). Density locks at 89.79% (p99) to manage 97.3% core utilization.",
+  "helper_guidance": [
+    "density: consider set_dense_dont_touch for ariane at or above 89.79",
+    "fanout: consider set_fanout_dont_touch for ariane on high-fanout drivers at or above 10"
+  ],
+  "stage0": "# Stage 0: bounded repair\nset_opt_config -limit_sizing_area 1.02 -limit_sizing_leakage 1.02 -keep_sizing_vt true\nrepair_design -slew_margin -0.1 -cap_margin -0.1 -max_utilization 98 -match_cell_footprint\nestimate_parasitics -placement",
+  "setup_loop": "set setup_loop_max 8\nfor {set i 0} {$i < $setup_loop_max} {incr i} {\n  set changed [repair_timing -setup -repair_tns 100 -max_passes 1 -max_repairs_per_pass 1 \\\n    -sequence \"swap\" -skip_gate_cloning -skip_buffering -skip_vt_swap \\\n    -match_cell_footprint]\n  if {!$changed} {\n    break\n  }\n}",
+  "strengthening_loop": "set strength_loop_max 3\nfor {set j 0} {$j < $strength_loop_max} {incr j} {\n  set boosted [repair_timing -setup -repair_tns 50 -max_passes 1 -max_repairs_per_pass 1 \\\n    -sequence \"sizeup,swap,buffer,split\" -skip_gate_cloning -skip_vt_swap -skip_buffering \\\n    -match_cell_footprint]\n  if {!$boosted} {\n    break\n  }\n}",
+  "final_buffering": "# --- Final Buffering Stage ---\nunset_dont_touch [get_cells *]\nrepair_timing -setup \\\n  -sequence \"buffer\" -match_cell_footprint"
+}

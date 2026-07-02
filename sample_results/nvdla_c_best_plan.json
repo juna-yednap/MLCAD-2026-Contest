@@ -1,0 +1,36 @@
+{
+  "design": "nvdla_c",
+  "focus": [
+    "timing",
+    "fanout",
+    "density"
+  ],
+  "enable_density_locks": false,
+  "enable_fanout_focus": true,
+  "enable_power_locks": false,
+  "density_threshold": 85.75,
+  "fanout_high_threshold": 50,
+  "internal_power_threshold": 0.0001,
+  "switching_power_threshold": 0.00119,
+  "slew_margin": 2.0,
+  "cap_margin": 2.0,
+  "max_utilization": 90,
+  "limit_sizing_area": 1.02,
+  "limit_sizing_leakage": 1.02,
+  "setup_loop_max": 20,
+  "strength_loop_max": 5,
+  "tns_target_setup": 100,
+  "tns_target_strength": 100,
+  "setup_max_passes": 2,
+  "strength_max_passes": 2,
+  "setup_sequence": "buffer,sizeup,swap,split",
+  "skip_vt_swap": false,
+  "notes": "Iteration 3: Aggressive timing closure mode targeting critical CSC module paths (-214ps WNS) and explicit high-fanout net decomposition (net95648:123, net81721:111). Enable VT swap (ASAP7_75t_SL) for critical path speedup on 40+ level logic. Enable fanout focus with threshold 50 to force buffer tree insertion on high-fanout nets. Move buffer/split to main setup loop with sequence 'buffer,sizeup,swap,split' to prioritize fanout reduction over conservative swapping. Increase TNS targets (1000/100) for comprehensive repair of -62ns TNS. Raise max_utilization to 90% to accommodate physical buffer trees. Tighten sizing limits to 1.02 to prevent area bloat. Small positive slew/cap margins (2ps) to avoid capacitance regressions while fixing 487 slew violations. Disable density locks to prevent blocking buffer insertion in 99.1% utilization context with 45k TAPCELLs. | guardrails: clamped tns_target_setup from 1000 to 100",
+  "helper_guidance": [
+    "fanout: consider set_fanout_dont_touch for nvdla_c on high-fanout drivers at or above 50"
+  ],
+  "stage0": "# Stage 0: bounded repair\nset_opt_config -limit_sizing_area 1.02 -limit_sizing_leakage 1.02 -keep_sizing_vt true\nrepair_design -slew_margin 2.0 -cap_margin 2.0 -max_utilization 90 -match_cell_footprint\nestimate_parasitics -placement",
+  "setup_loop": "set setup_loop_max 20\nfor {set i 0} {$i < $setup_loop_max} {incr i} {\n  set changed [repair_timing -setup -repair_tns 100 -max_passes 2 \\\n    -sequence \"buffer,sizeup,swap,split\" -skip_gate_cloning -skip_buffering \\\n    -match_cell_footprint]\n  if {!$changed} {\n    break\n  }\n}",
+  "strengthening_loop": "set strength_loop_max 5\nfor {set j 0} {$j < $strength_loop_max} {incr j} {\n  set boosted [repair_timing -setup -repair_tns 100 -max_passes 2 \\\n    -sequence \"sizeup,swap,buffer,split\" -skip_gate_cloning -skip_buffering \\\n    -match_cell_footprint]\n  if {!$boosted} {\n    break\n  }\n}",
+  "final_buffering": "# --- Final Buffering Stage ---\nunset_dont_touch [get_cells *]\nrepair_timing -setup \\\n  -sequence \"buffer\" -match_cell_footprint -skip_gate_cloning -skip_buffering"
+}

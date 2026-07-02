@@ -1,0 +1,2 @@
+Plan: context_plan:timing+density
+Sfinal: 1.419070560468294

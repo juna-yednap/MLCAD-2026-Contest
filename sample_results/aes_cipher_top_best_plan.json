@@ -1,0 +1,32 @@
+{
+  "design": "aes_cipher_top",
+  "focus": [
+    "timing",
+    "fanout",
+    "density"
+  ],
+  "enable_density_locks": true,
+  "enable_fanout_focus": true,
+  "enable_power_locks": false,
+  "density_threshold": 96.86,
+  "fanout_low_threshold": 2,
+  "internal_power_threshold": 0.0205,
+  "switching_power_threshold": 19.3,
+  "slew_margin": 0.0,
+  "cap_margin": 0.0,
+  "max_utilization": 90,
+  "limit_sizing_area": 1.02,
+  "limit_sizing_leakage": 1.02,
+  "setup_loop_max": 8,
+  "strength_loop_max": 4,
+  "tns_target_setup": 100,
+  "tns_target_strength": 25,
+  "notes": "Critical fix: Changed repair_tns from invalid 500 to 100 to enable timing optimization. Reduced fanout_dont_touch threshold from 3.0 to 2 to unlock 91.5% of instances (18k) and allow buffer insertion on critical high-fanout nets (net8534:84, net8531:63). Increased strength_loop_max from 2 to 4 for aggressive cell upsizing on deep combinational paths (-88.56ns WNS). Raised max_utilization to 90 to accommodate necessary buffering resources. Adjusted density_threshold to p95 (96.86) to provide sizing flexibility while maintaining legalization stability.",
+  "helper_calls": [
+    "set_dense_dont_touch -design aes_cipher_top -above 96.86",
+    "set_fanout_dont_touch -design aes_cipher_top -below 2"
+  ],
+  "stage0": "# Stage 0: bounded repair\nset_opt_config -limit_sizing_area 1.02 -limit_sizing_leakage 1.02 -keep_sizing_vt true\nrepair_design -slew_margin 0.0 -cap_margin 0.0 -max_utilization 90 -match_cell_footprint\nestimate_parasitics -placement",
+  "setup_loop": "set setup_loop_max 8\nfor {set i 0} {$i < $setup_loop_max} {incr i} {\n  set changed [repair_timing -setup -repair_tns 100 -max_passes 1 -max_repairs_per_pass 1 \\\n    -sequence \"swap\" -skip_gate_cloning -skip_buffering -skip_vt_swap \\\n    -match_cell_footprint]\n  if {!$changed} {\n    break\n  }\n}",
+  "strengthening_loop": "set strength_loop_max 4\nfor {set j 0} {$j < $strength_loop_max} {incr j} {\n  set boosted [repair_timing -setup -repair_tns 25 -max_passes 1 -max_repairs_per_pass 1 \\\n    -sequence \"sizeup,swap,buffer,split\" -skip_gate_cloning -skip_vt_swap \\\n    -match_cell_footprint]\n  if {!$boosted} {\n    break\n  }\n}"
+}

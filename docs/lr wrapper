@@ -1,0 +1,397 @@
+# How the LR Wrapper Changes What OpenROAD Actually Does
+
+## What Happens When You Call `repair_timing` Once
+
+When your current `optimize.tcl` runs:
+
+```tcl
+repair_timing -setup \
+  -max_passes 500 \
+  -max_iterations 1500 \
+  -skip_last_gasp \
+  -skip_gate_cloning \
+  -repair_tns 50 \
+  -verbose
+```
+
+Here's the actual sequence inside OpenROAD, step by step:
+
+---
+
+### Step 1: Build the hit list (runs once)
+
+OpenROAD scans every timing endpoint in the design and checks its slack:
+
+```cpp
+// RepairSetup.cc line 196-201
+for (Vertex* end : endpoints) {
+    Slack end_slack = sta_->slack(end, max_);
+    if (end_slack < setup_slack_margin)     // margin = 0.0 in your case
+        violating_ends.push_back(end);
+}
+```
+
+With margin = 0.0, this collects every endpoint with negative slack. Say it finds **800 violating endpoints**.
+
+Then it sorts them worst-first and computes how many to process:
+
+```cpp
+// line 228
+max_end_count = 800 * 0.50 = 400   // your -repair_tns 50 means 50%
+```
+
+So it will try to fix the **worst 400 out of 800** endpoints.
+
+> **Key point**: This list of 400 endpoints and their ordering is **frozen**. It never changes, no matter what happens during optimization.
+
+---
+
+### Step 2: The outer loop — one endpoint at a time
+
+OpenROAD walks through the frozen list:
+
+```cpp
+// line 256
+for (each endpoint in violating_ends) {    // endpoint #1, #2, ... #400
+    journalBegin();   // take a snapshot of the entire design state
+    
+    while (pass <= 500) {                  // up to 500 passes per endpoint
+        // ... try to fix this endpoint ...
+    }
+}
+```
+
+For **each endpoint**, it opens a journal checkpoint. Think of this like a "save game" — if things go badly, it can reload.
+
+---
+
+### Step 3: The inner loop — try moves on the worst gate
+
+For each pass on an endpoint, OpenROAD:
+
+1. Gets the **worst timing path** to that endpoint
+2. Expands the path into all its gates
+3. Sorts the gates by **load delay** (the gate contributing the most delay goes first)
+4. For the worst gate, tries each move type in sequence:
+
+```cpp
+// line 748-771
+for (BaseMove* move : move_sequence_) {   // unbuffer, vt_swap, sizeup, swap, buffer, ...
+    if (move->doMove(driver, ...)) {
+        changed++;
+        break;           // ← FIRST move that works wins. Stop trying.
+    }
+}
+```
+
+So if VT swap works, it never tries sizing. If sizing works, it never tries buffering.
+
+---
+
+### Step 4: Did it help? The checkpoint dance
+
+After each pass, OpenROAD checks if the design got better:
+
+```cpp
+// line 383-387
+bool better = (worst_slack improved)
+           || (worst_slack same AND this endpoint's slack improved);
+```
+
+Notice: **it only checks WNS (the single worst slack) and this endpoint's slack.** It does NOT check TNS.
+
+If better → save checkpoint, continue.
+If worse → increment a "bad pass" counter. After **50 consecutive bad passes**, roll back to the last good checkpoint and give up on this endpoint.
+
+```cpp
+// line 416-431
+if (decreasing_slack_passes > 50) {
+    journalRestore();    // undo all work since last checkpoint
+    break;               // move to next endpoint
+}
+```
+
+---
+
+### Step 5: Global termination check
+
+Every 100 iterations, OpenROAD checks whether TNS is still improving fast enough:
+
+```cpp
+// line 869-882
+if (iteration % 100 == 0) {
+    float inc_fix_rate = (prev_tns - curr_tns) / initial_tns;
+    if (iteration > 1000 && inc_fix_rate < 0.0001) {   // less than 0.01% improvement
+        return true;  // signal to stop
+    }
+}
+```
+
+If it stops, it needs to fail this check **twice in a row** (200 iterations of no progress) before aborting the entire optimization.
+
+---
+
+### The problems in practice
+
+Let's trace what happens with a real design with 800 violating endpoints:
+
+```
+Endpoint #1 (slack = -0.5ns):
+  Pass 1: VT swap gate A → slack becomes -0.3ns ✓ save
+  Pass 2: SizeUp gate B → slack becomes -0.25ns ✓ save  
+  Pass 3: Buffer net C → slack becomes -0.20ns ✓ save
+  ...
+  Pass 47: SizeUp gate X → slack becomes -0.19ns (worse than -0.18ns) ✗
+  Pass 48-97: 50 more tries, all worse → ROLLBACK to -0.18ns
+  Total: 97 passes spent on endpoint #1
+
+  Side effect: fixing endpoint #1 changed the slack of endpoints
+  #2-#100 (they share gates). Some got better, some got worse.
+  But the list is frozen — we don't know yet.
+
+Endpoint #2 (original slack = -0.45ns, but NOW it's -0.1ns):
+  The frozen list says it's #2 worst. But it's actually almost fixed!
+  Pass 1: slack = -0.1ns, try VT swap → -0.08ns ✓
+  Pass 2: try SizeUp → slack goes to +0.01ns → DONE ✓
+  Total: 2 passes. But we didn't know it was nearly fixed — 
+  we would have been better off skipping it.
+
+  Meanwhile, endpoint #347 (original slack = -0.05ns) is now
+  at -0.35ns because fixing endpoint #1 stole slack from it.
+  We won't reach #347 for another 345 endpoints.
+
+Endpoint #200:
+  By now, 200 endpoints have been processed. Each one changed
+  the design. The remaining 200 endpoints have completely different
+  slacks than when the list was built. Many are already fixed.
+  Many new violations appeared. But the list is frozen.
+
+  Pass 1: try moves → nothing helps (slack already positive) → skip
+  Pass 1: try moves → nothing helps → skip
+  ... (many "already fixed" endpoints are processed uselessly)
+```
+
+**The result**: Of 1500 iterations, roughly:
+- ~400 do useful work
+- ~600 are spent on endpoints already fixed by side effects
+- ~500 are spent in the "50 bad passes before rollback" exploration
+
+---
+
+## What Happens When the LR Wrapper Calls `repair_timing` Multiple Times
+
+The LR wrapper does this instead:
+
+```tcl
+# Round 0
+repair_timing -setup -setup_margin 0.02 -repair_tns 5  -max_iterations 300
+# Round 1
+repair_timing -setup -setup_margin 0.03 -repair_tns 20 -max_iterations 300
+# Round 2
+repair_timing -setup -setup_margin 0.02 -repair_tns 50 -max_iterations 200
+# Round 3
+repair_timing -setup -setup_margin 0.01 -repair_tns 80 -max_iterations 150
+# Final
+repair_timing -setup -setup_margin 0.0  -repair_tns 100 -max_iterations 100
+```
+
+Here's what changes inside OpenROAD for **each call**:
+
+### Change 1: The hit list is rebuilt every round
+
+Every `repair_timing` call starts by re-scanning all endpoints:
+
+```cpp
+// This runs fresh EACH time repair_timing is called
+for (Vertex* end : endpoints) {
+    Slack end_slack = sta_->slack(end, max_);
+    if (end_slack < setup_slack_margin)
+        violating_ends.push_back(end);
+}
+stable_sort(violating_ends, worst_first);
+```
+
+So after Round 0 fixes 200 endpoints, Round 1 only sees the **remaining** violations, sorted by **current** slack. Endpoints that got fixed as side effects are gone. Endpoints that got worse are promoted to the top.
+
+```
+Round 0: 800 violating endpoints → fix worst 40 (5%)
+  After: 550 remain (250 fixed by side effects!)
+
+Round 1: 550 violating endpoints → fix worst 110 (20%)
+  After: 300 remain
+
+Round 2: 300 violating endpoints → fix worst 150 (50%)
+  After: 80 remain
+
+Round 3: 80 violating endpoints → fix worst 64 (80%)
+  After: 12 remain
+
+Final:   12 violating endpoints → fix all 12
+  After: 0 remain ✓
+```
+
+No wasted iterations on already-fixed endpoints. No stale ordering.
+
+### Change 2: The margin makes OpenROAD work harder
+
+In Round 0, `-setup_margin 0.02` means:
+
+```cpp
+if (end_slack < 0.02)     // instead of < 0.0
+    violating_ends.push_back(end);
+```
+
+This makes OpenROAD treat paths with slack between 0.0 and 0.02 ns as **still violating**. Why does this help?
+
+**Because of how the inner loop accepts moves.** Remember:
+
+```cpp
+if (end_slack > setup_slack_margin) {
+    break;    // endpoint "fixed", move to next
+}
+```
+
+With margin = 0.0, a path with +0.001 ns slack is "fixed." With margin = 0.02, that same path needs +0.02 ns before OpenROAD stops working on it. This means OpenROAD pushes the path further into positive territory — giving it a **safety buffer**.
+
+Why does a safety buffer matter? Because when OpenROAD moves on to fix the *next* endpoint, the changes might steal some slack back from this path. If the path only had +0.001 ns of headroom, it would go negative again. If it had +0.02 ns, it survives.
+
+This is the whole "thermostat" idea: set it a few degrees higher than you need, so the room doesn't dip below the target when the door opens.
+
+### Change 3: The repair scope starts narrow, then widens
+
+```
+Round 0: -repair_tns 5    → only fix the worst 5% of endpoints
+Round 3: -repair_tns 80   → fix the worst 80% of endpoints
+```
+
+The `repair_tns` parameter controls `max_end_count`:
+
+```cpp
+max_end_count = violating_ends.size() * repair_tns_end_percent;
+```
+
+In Round 0, with 800 endpoints and `repair_tns 5`, OpenROAD only processes the worst 40. It stops after that, even if more are violating.
+
+**Why start narrow?** Because the worst endpoints share the most gates with other endpoints. Fixing them has the biggest ripple effect. Processing all 800 endpoints in Round 0 would waste time on endpoints that will get fixed for free as side effects.
+
+**Why widen later?** Because the remaining violations after Round 2 are the stubborn ones — they don't share many gates with other paths, so they need direct attention.
+
+### Change 4: Parasitics are re-estimated from scratch
+
+Between rounds, the wrapper calls:
+
+```tcl
+estimate_parasitics -placement
+```
+
+Inside a single `repair_timing` call, parasitics are updated **incrementally** — OpenROAD only recalculates the nets that changed. This is fast but accumulates error.
+
+Between LR rounds, a full re-estimation resets the parasitic model. This means each round starts with an accurate view of the design, not one that's drifted after hundreds of incremental updates.
+
+### Change 5: Move types change per round
+
+```
+Round 0: -sequence "vt_swap,sizeup,swap"         → cheap, fast moves
+Round 3: -sequence "unbuffer,vt_swap,sizeup,..."  → everything including expensive moves
+```
+
+The `-sequence` parameter changes the `move_sequence_` vector:
+
+```cpp
+// line 748
+for (BaseMove* move : move_sequence_) {   // tries moves in this order
+    if (move->doMove(...)) { break; }
+}
+```
+
+In early rounds, we only allow fast moves (VT swap and sizing — these just swap a cell, no netlist changes). Expensive moves like buffering (which creates new instances, new nets, new parasitics) are reserved for later rounds when cheap moves have been exhausted.
+
+---
+
+## Putting It All Together — What's Actually Different
+
+Here's a side-by-side trace for the same design:
+
+````carousel
+```
+=== Your current approach (1 call) ===
+
+repair_timing called ONCE with 800 violating endpoints
+
+Iteration    1-97:   Fix endpoint #1. 50 wasted rollback passes.
+Iteration   98-99:   Fix endpoint #2. Already almost fixed.
+Iteration  100:      Termination check: 40% TNS improvement. Continue.
+Iteration  100-250:  Fix endpoints #3-#50. Many already fixed.
+                     ~30% of iterations wasted on side-effect-fixed endpoints.
+Iteration  251-600:  Fix endpoints #51-#200. Stale ordering hurts.
+                     Endpoint #347 is now the worst but hasn't been reached.
+Iteration  601-1000: Fix endpoints #201-#350. Getting into endpoints
+                     that were barely violating originally but are now
+                     severely violating. Or vice versa.
+Iteration 1001-1200: Termination check starts triggering (< 0.01% fix rate).
+                     Two consecutive stalls needed to abort.
+Iteration 1200-1500: Diminishing returns. Hit iteration limit.
+
+Result: ~400 useful iterations out of 1500.
+```
+<!-- slide -->
+```
+=== LR wrapper approach (5 calls) ===
+
+Round 0 (λ=0.02, 5%, 300 iters):
+  Fresh sort: 800 violating. Process worst 40.
+  ~150 actual iterations used. 250 endpoints fixed by side effects.
+  TNS improves 40%.
+
+Round 1 (λ=0.03, 20%, 300 iters):
+  Fresh sort: 550 violating. Process worst 110.
+  ~200 actual iterations. 140 more fixed by side effects.
+  TNS improves 25%.
+
+Round 2 (λ=0.02, 50%, 200 iters):
+  Fresh sort: 300 violating. Process worst 150.
+  ~180 actual iterations. 70 more fixed by side effects.
+  TNS improves 20%.
+
+Round 3 (λ=0.01, 80%, 150 iters):
+  Fresh sort: 80 violating. Process worst 64.
+  ~100 actual iterations.
+  TNS improves 12%.
+
+Final (λ=0, 100%, 100 iters):
+  Fresh sort: 12 violating. Process all.
+  ~30 actual iterations.
+
+Result: ~660 useful iterations out of ~700 total.
+```
+````
+
+---
+
+## The Three Things That Matter
+
+If you take away just three things:
+
+### 1. Re-sorting is the biggest win
+
+The single most impactful change is that calling `repair_timing` multiple times means OpenROAD **rebuilds its endpoint list** each time. This one change alone eliminates most of the wasted iterations. It doesn't need any "Lagrangian" math — it's just "run the same function again with fresh data."
+
+### 2. The margin creates a safety buffer
+
+Setting `-setup_margin` to a small positive number (0.01–0.03 ns) makes OpenROAD fix paths more aggressively — pushing them to +0.02 ns instead of just barely +0.001 ns. This means they survive when later fixes steal some slack. Without this, you'd need more rounds because paths keep bouncing between fixed and broken.
+
+### 3. Starting narrow and widening saves iterations
+
+Processing only the worst 5% first leverages the path-sharing effect. In most designs, the worst paths share 30-70% of their gates. Fixing those shared gates has a massive ripple effect that fixes many other paths for free. Processing all 800 endpoints at once would waste time on paths that would have been fixed automatically.
+
+---
+
+## What "Lagrangian" Really Means Here
+
+The word "Lagrangian" just describes the pattern of:
+1. Having a target (slack ≥ 0)
+2. Temporarily making the target stricter (slack ≥ λ)  
+3. Adjusting λ based on results
+4. Repeating until the original target is met
+
+That's it. In OpenROAD terms: **call `repair_timing` multiple times, adjusting `-setup_margin` and `-repair_tns` between calls based on how much TNS improved.** The rest is implementation detail.

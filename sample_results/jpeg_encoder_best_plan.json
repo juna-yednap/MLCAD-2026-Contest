@@ -1,0 +1,35 @@
+{
+  "design": "jpeg_encoder",
+  "focus": [
+    "timing",
+    "density"
+  ],
+  "enable_density_locks": true,
+  "enable_fanout_focus": false,
+  "enable_power_locks": false,
+  "density_threshold": 85.0,
+  "fanout_high_threshold": 5,
+  "internal_power_threshold": 0.00771,
+  "switching_power_threshold": 4.48,
+  "slew_margin": 0.0,
+  "cap_margin": 0.0,
+  "max_utilization": 84,
+  "limit_sizing_area": 1.25,
+  "limit_sizing_leakage": 1.25,
+  "setup_loop_max": 10,
+  "strength_loop_max": 2,
+  "tns_target_setup": 10,
+  "tns_target_strength": 5,
+  "setup_max_passes": 10,
+  "strength_max_passes": 5,
+  "setup_sequence": "sizeup,swap",
+  "skip_vt_swap": false,
+  "notes": "Iteration 16: Revert to Iter 14 strategy (best Sfinal: 1.109) while addressing SPPA (-4.46) and Rtool (-1.0) penalties from Iter 15. Reduce sizing limits from 1.35 to 1.25 to control area expansion and prevent density overflows. Eliminate buffer insertion from main setup loop (use sizeup,swap only) to avoid compensatory buffering that masks placement issues and inflates cell count. Maintain VT swapping enabled (skip_vt_swap=false) for fast variants on DCT multiplier critical paths. Reduce loop iterations and passes to prevent tool timeout violations. Target DCT block_2/3/6 macu.mult_res paths with gate sizing and VT optimization rather than structural buffering. Ensure placement legality checks are performed to resolve Rtool penalty.",
+  "helper_guidance": [
+    "density: consider set_dense_dont_touch for jpeg_encoder at or above 85.0"
+  ],
+  "stage0": "# Stage 0: bounded repair\nset_opt_config -limit_sizing_area 1.25 -limit_sizing_leakage 1.25 -keep_sizing_vt true\nrepair_design -slew_margin 0.0 -cap_margin 0.0 -max_utilization 84 -match_cell_footprint\nestimate_parasitics -placement",
+  "setup_loop": "set setup_loop_max 10\nfor {set i 0} {$i < $setup_loop_max} {incr i} {\n  set changed [repair_timing -setup -repair_tns 10 -max_passes 10 \\\n    -sequence \"sizeup,swap\" -skip_gate_cloning -skip_buffering \\\n    -match_cell_footprint]\n  if {!$changed} {\n    break\n  }\n}",
+  "strengthening_loop": "set strength_loop_max 2\nfor {set j 0} {$j < $strength_loop_max} {incr j} {\n  set boosted [repair_timing -setup -repair_tns 5 -max_passes 5 \\\n    -sequence \"sizeup,swap,buffer,split\" -skip_gate_cloning -skip_buffering \\\n    -match_cell_footprint]\n  if {!$boosted} {\n    break\n  }\n}",
+  "final_buffering": "# --- Final Buffering Stage ---\nunset_dont_touch [get_cells *]\nrepair_timing -setup \\\n  -sequence \"buffer\" -match_cell_footprint -skip_gate_cloning -skip_buffering"
+}

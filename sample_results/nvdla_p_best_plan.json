@@ -1,0 +1,36 @@
+{
+  "design": "nvdla_p",
+  "focus": [
+    "timing",
+    "fanout",
+    "density"
+  ],
+  "enable_density_locks": false,
+  "enable_fanout_focus": false,
+  "enable_power_locks": false,
+  "density_threshold": 98.7,
+  "fanout_high_threshold": 5,
+  "internal_power_threshold": 0.00048,
+  "switching_power_threshold": 0.139,
+  "slew_margin": 0.0,
+  "cap_margin": 0.0,
+  "max_utilization": 84,
+  "limit_sizing_area": 1.2,
+  "limit_sizing_leakage": 1.1,
+  "setup_loop_max": 4,
+  "strength_loop_max": 2,
+  "tns_target_setup": 10,
+  "tns_target_strength": 50,
+  "setup_max_passes": 15,
+  "strength_max_passes": 10,
+  "setup_sequence": "sizeup,swap",
+  "skip_vt_swap": false,
+  "notes": "Iteration 14: Emergency recovery from Iter 13's catastrophic regression (Sfinal -7.18, TNS -227K). Critical fix: Disable enable_fanout_focus (correlated with Rtool=-1.0 penalties and severe TNS degradation in Iters 6, 11, 13). Revert to winning Iter 10/12 strategy: pure sizing-only optimization (sizeup+swap) without buffering/cloning in main loops. Avoid fanout buffering that introduced counterproductive 'rebuffer' cells and max_cap violations (split554/Y -8.42) in SDP critical paths. Maintain relaxed sizing limits (1.2X area/1.1X leakage) to enable upsizing on u_bs_mul_pack critical chain (_183989_, rebuffer344). Keep max_util=84 for whitespace at 96.75% density. Conservative loop structure prevents over-optimization. Target: Recover TNS from -227K toward -136K range while maintaining placement legality and avoiding R penalties.",
+  "helper_guidance": [
+    "no helper constraint is clearly justified from the current metrics"
+  ],
+  "stage0": "# Stage 0: bounded repair\nset_opt_config -limit_sizing_area 1.2 -limit_sizing_leakage 1.1 -keep_sizing_vt true\nrepair_design -slew_margin 0.0 -cap_margin 0.0 -max_utilization 84 -match_cell_footprint\nestimate_parasitics -placement",
+  "setup_loop": "set setup_loop_max 4\nfor {set i 0} {$i < $setup_loop_max} {incr i} {\n  set changed [repair_timing -setup -repair_tns 10 -max_passes 15 \\\n    -sequence \"sizeup,swap\" \\\n    -match_cell_footprint]\n  if {!$changed} {\n    break\n  }\n}",
+  "strengthening_loop": "set strength_loop_max 2\nfor {set j 0} {$j < $strength_loop_max} {incr j} {\n  set boosted [repair_timing -setup -repair_tns 50 -max_passes 10 \\\n    -sequence \"sizeup,swap,buffer,split\" \\\n    -match_cell_footprint]\n  if {!$boosted} {\n    break\n  }\n}",
+  "final_buffering": ""
+}

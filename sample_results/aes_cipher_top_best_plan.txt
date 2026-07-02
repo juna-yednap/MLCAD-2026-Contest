@@ -1,0 +1,2 @@
+Plan: context_plan:timing+fanout+density
+Sfinal: 5.127840056039374

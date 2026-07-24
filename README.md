@@ -239,8 +239,6 @@ From baseline OpenROAD → Our optimization:
 ## 📚 Related Work
 
 - OpenROAD: [openroad.tools](https://openroad.tools)
-- LangChain: [langchain.com](https://langchain.com)
-- LanGraph: [langgraph docs](https://langchain-ai.github.io/langgraph/)
 - MLCAD 2026 Contest: [mlcad2026](https://github.com/ASU-VDA-Lab/MLCAD26-Contest-Scripts-Benchmarks)
 
 ---
